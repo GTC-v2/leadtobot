@@ -1,0 +1,2 @@
+# Timezone database for Windows; Linux normally supplies its own timezone files.
+tzdata>=2025.1,<2028

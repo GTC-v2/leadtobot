@@ -1,0 +1,54 @@
+.env
+.venv/
+data/
+backups/
+__pycache__/
+*.pyc
+*.sqlite3*
+*.lock
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python environment and cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Databases and runtime files
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.lock
+*.log
+
+# Lead data, exports and backups
+data/
+input/
+output/
+batches/
+backups/
+*.csv
+*.tsv
+*.xlsx
+*.xls
+*.txt
+!requirements.txt
+!requirements-*.txt
+*.report.json
+phone_diagnostics*.json
+progress.json
+*.zip
+
+# Local editor settings
+.vscode/
+.idea/
