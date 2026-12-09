@@ -1,11 +1,14 @@
-# Version 1.14.1 validation
+# Version 1.14.2 validation
 
-Result: **204 tests passed** on 9 December 2026 in the local Linux test
+Result: **208 tests passed** on 9 December 2026 in the local Linux test
 environment. Python compilation and `git diff --check` also passed.
 
 Run `python -m unittest discover -s tests -v` from the repository root.
 
 Coverage includes:
+
+- Full-name and phone-number CSV aliases, full-name card ordering, optional blanks,
+  missing-phone rejection and business-only name fallback.
 
 - Five-to-six caller automatic balancing: 600 untouched leads become six queues
   of 100 without changing five active leads; simultaneous approvals; retry after

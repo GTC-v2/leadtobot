@@ -19,7 +19,7 @@ from lead_lists import AutoRebalance
 from store import Store, RuleError, HOME, keyboard, team, agent_label, parse_csv
 
 LOG = logging.getLogger("leadbot")
-BOT_VERSION = "Telegram Lead Desk 1.14.1-password-length"
+BOT_VERSION = "Telegram Lead Desk 1.14.2-contact-layout"
 SHIFT_HEADING = "🎯 Shift started — time to run it up!"
 
 
@@ -474,7 +474,8 @@ class Bot:
             return
         if admin and command == "/import":
             self.s.send(db, cid, "Send the normalized CSV UTF-8 file here. Add a caption to name the list; otherwise its filename is used.\nStandard columns:\n"
-                        "business_name,first_name,last_name,email,phone,address\n"
+                        "full_name,phone,email,address\n"
+                        "Separate first_name/last_name and optional business_name are also supported.\n"
                         "Only phone is required. Business and personal leads can share one file. Blank emails stay blank.\n"
                         "Use international phone numbers beginning with +. Multiple phones use | or ;.\n"
                         "Maximum 5 MB / 20,000 rows. Invalid rows and any row sharing an existing phone are skipped; a summary is returned.\n"

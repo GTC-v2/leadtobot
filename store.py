@@ -74,7 +74,9 @@ def parse_csv(data, country="1"):
         aliases = {"business": "business_name", "business name": "business_name",
                    "firstname": "first_name", "first name": "first_name",
                    "lastname": "last_name", "last name": "last_name",
-                   "emailaddress": "email", "email address": "email"}
+                   "emailaddress": "email", "email address": "email",
+                   "name": "full_name", "full name": "full_name",
+                   "phone number": "phone", "phone_number": "phone"}
         headers = [x.strip().lower() for x in reader.fieldnames]
         reader.fieldnames = [aliases.get(x, x) for x in headers]
         if len(set(reader.fieldnames)) != len(reader.fieldnames):
@@ -91,6 +93,9 @@ def parse_csv(data, country="1"):
                 name = row.get("business_name", "").strip()
                 first_name = row.get("first_name", "").strip()
                 last_name = row.get("last_name", "").strip()
+                if not first_name and not last_name:
+                    # Preserve a supplied full name without guessing surname boundaries.
+                    first_name = row.get("full_name", "").strip()
                 email = row.get("email", "")  # Keep blank/questionable values exactly as supplied.
                 phones = []
                 for column in ("phone", "phone_2"):
@@ -334,14 +339,18 @@ class Store:
 
     def describe(self, lead):
         details = [f"Lead #{lead['id']}"]
-        for label, key in (("Business", "business"), ("First name", "first_name"), ("Last name", "last_name")):
-            if lead[key]:
-                details.append(f"{label}: {lead[key]}")
+        full_name = " ".join(part for part in (lead["first_name"], lead["last_name"]) if part)
+        if full_name:
+            details.append(f"Full name: {full_name}")
+        elif lead["business"]:
+            details.append(f"Business: {lead['business']}")
         details.append(f"Phone: {' / '.join(json.loads(lead['phones']))}")
         if lead["email"]:
             details.append(f"Email: {lead['email']}")
         if lead["address"]:
             details.append(f"Address: {lead['address']}")
+        if full_name and lead["business"]:
+            details.append(f"Business: {lead['business']}")
         return "\n".join(details) + "\n"
 
     def display_name(self, lead):

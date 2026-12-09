@@ -45,7 +45,7 @@ class ContactTests(unittest.TestCase):
         with self.s.read() as db:
             logs = '\n'.join(json.loads(r[0])['text'] for r in db.execute('SELECT payload FROM outbox WHERE chat_id=-1001'))
             private = '\n'.join(json.loads(r[0]).get('text', '') for r in db.execute('SELECT payload FROM outbox WHERE chat_id=101'))
-        for value in ('First name: Alex', 'Last name: Example', 'Email:  typo@gmailo.com ', '02108'):
+        for value in ('Full name: Alex Example', 'Email:  typo@gmailo.com ', '02108'):
             self.assertNotIn(value, logs)
             self.assertIn(value, private)
         self.assertNotIn('Business:', self.s.describe(lead))
@@ -53,6 +53,37 @@ class ContactTests(unittest.TestCase):
         with restored.read() as db:
             record = db.execute('SELECT * FROM leads WHERE id=?', (lead['id'],)).fetchone()
         self.assertEqual(record['email'], lead['email'])
+
+    def test_full_name_columns_and_display_order(self):
+        lead = self.import_contact('full_name,phone,email,address\nAlex de Example,+14165550161,alex@example.test,"10 Sample St, ON"\n')
+        description = self.s.describe(lead)
+        self.assertEqual(description.splitlines()[1:], [
+            'Full name: Alex de Example', 'Phone: +14165550161',
+            'Email: alex@example.test', 'Address: 10 Sample St, ON'])
+        with self.s.tx() as db:
+            self.s.card(db, self.user, lead)
+        with self.s.read() as db:
+            texts = [json.loads(r[0]).get('text', '') for r in db.execute('SELECT payload FROM outbox')]
+        self.assertTrue(any(description in text and 'CURRENT LEAD' in text for text in texts))
+
+    def test_six_column_export_aliases(self):
+        data = b'Name,Email,Address,Phone Number,Order Number,Hardware\nAlex Example,alex@example.test,"10 Sample St, ON",+14165550161,.,.\n'
+        rows, errors = parse_csv(data, country='44')
+        self.assertEqual(errors, [])
+        self.assertEqual(rows[0][2:], (['+14165550161'], '10 Sample St, ON', 'Alex Example', '', 'alex@example.test'))
+
+    def test_full_name_optional_fields_and_missing_phone(self):
+        data = b'full_name,phone,email,address\nAlex,+14165550161,,\nNo Phone,,x@example.test,Somewhere\n'
+        rows, errors = parse_csv(data)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(errors), 1)
+        self.assertIn('Missing phone', errors[0])
+        lead = self.import_contact(data.decode()) if not errors else self.import_contact('full_name,phone,email,address\nAlex,+14165550161,,\n')
+        self.assertEqual(self.s.describe(lead).splitlines()[1:], ['Full name: Alex', 'Phone: +14165550161'])
+
+    def test_business_only_card_name_fallback(self):
+        lead = self.import_contact('business_name,phone\nExample LLC,+14165550161\n')
+        self.assertEqual(self.s.describe(lead).splitlines()[1:], ['Business: Example LLC', 'Phone: +14165550161'])
 
     def test_empty_optional_fields_are_allowed_and_not_invented(self):
         lead = self.import_contact('phone\n+12025550161\n')
@@ -64,7 +95,7 @@ class ContactTests(unittest.TestCase):
         lead = self.import_contact('business_name,first_name,last_name,email,phone,address\nExample LLC,Alex,Example,,+12025550161,Somewhere\n')
         description = self.s.describe(lead)
         self.assertIn('Business: Example LLC', description)
-        self.assertIn('First name: Alex', description)
+        self.assertIn('Full name: Alex Example', description)
         self.assertNotIn('Email:', description)
 
     def test_callback_list_and_due_reminder_use_contact_name(self):
@@ -76,7 +107,7 @@ class ContactTests(unittest.TestCase):
         with self.s.read() as db:
             messages = [json.loads(r[0])['text'] for r in db.execute('SELECT payload FROM outbox WHERE chat_id=101')]
         self.assertTrue(any('Alex Example' in m and 'Your callbacks' in m for m in messages))
-        self.assertTrue(any('CALLBACK DUE' in m and 'Email:' in m and 'First name: Alex' in m for m in messages))
+        self.assertTrue(any('CALLBACK DUE' in m and 'Email:' in m and 'Full name: Alex Example' in m for m in messages))
 
     def test_duplicate_contact_import_does_not_overwrite_worked_data(self):
         lead = self.import_contact()

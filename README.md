@@ -1,4 +1,4 @@
-# Leadgenerationalbot — Telegram Lead Desk 1.14.1
+# Leadgenerationalbot — Telegram Lead Desk 1.14.2
 
 Private lead queues for approved group members. This release adds password access,
 username labels, admin pause/resume and 16 caller / 16 delivery workers. Ten
@@ -203,3 +203,15 @@ current guide. Docker users can use the new `.env.leadbot` configuration with
 `docker compose up --build -d`; the renamed volume starts empty and does not
 reuse the old lead-data volume. Do not run Docker and PowerShell bot instances
 with the same token simultaneously.
+
+### Contact layout
+
+Lead cards show full name, phone, email and address, in that order. Blank optional
+fields are omitted; business-only records use the business name. When both are
+present the business is an extra line after the contact details.
+
+CSV columns `full_name,phone,email,address` are supported, alongside the existing
+first_name/last_name fields. `Name`/`Full Name` and `Phone Number`/`phone_number`
+are accepted header aliases. Full names are preserved without guessing how to
+split surnames. Upload with caption `Canada` to name that list, then choose its
+ID with `/lists` and `/use ID` as admin. Uploading alone does not activate a list.
