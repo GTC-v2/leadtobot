@@ -1,11 +1,19 @@
-# Version 1.13.0 validation
+# Version 1.14.0 validation
 
-Result: **187 tests passed** on 9 December 2026 in the local Linux test
+Result: **202 tests passed** on 9 December 2026 in the local Linux test
 environment. Python compilation and `git diff --check` also passed.
 
 Run `python -m unittest discover -s tests -v` from the repository root.
 
 Coverage includes:
+
+- Five-to-six caller automatic balancing: 600 untouched leads become six queues
+  of 100 without changing five active leads; simultaneous approvals; retry after
+  membership failure; stale membership/list snapshots discarded; paused jobs;
+  durable jobs resumed after restart; a next-lead request racing a rebalance.
+- Named uploads and append behavior, active-list isolation, global phone dedupe,
+  admin-only selection, keeping current leads and old-list callbacks on a switch,
+  and migration of existing records into Main with unchanged progress.
 
 - Ten callers entering membership checks simultaneously and receiving unique
   leads; ordered outcome/next actions; stalled callers/group deliveries not

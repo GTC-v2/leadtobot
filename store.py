@@ -124,6 +124,10 @@ class Store:
             db.executescript('''
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS lead_lists(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL COLLATE NOCASE UNIQUE,created REAL NOT NULL);
+                INSERT OR IGNORE INTO lead_lists(id,name,created) VALUES(1,'Main',0);
                 CREATE TABLE IF NOT EXISTS users(
                     id INTEGER PRIMARY KEY AUTOINCREMENT,telegram_id INTEGER UNIQUE NOT NULL,
                     name TEXT NOT NULL,username TEXT NOT NULL,approved INTEGER NOT NULL DEFAULT 0,
@@ -194,6 +198,11 @@ class Store:
                     self.assign_team_number(db, user["id"])
                 db.execute("CREATE UNIQUE INDEX IF NOT EXISTS unique_team_number ON users(team_number)")
                 columns = {row["name"] for row in db.execute("PRAGMA table_info(leads)")}
+                if 'list_id' not in columns:
+                    db.execute('ALTER TABLE leads ADD COLUMN list_id INTEGER NOT NULL DEFAULT 1 REFERENCES lead_lists(id)')
+                db.execute('CREATE INDEX IF NOT EXISTS leads_by_list ON leads(list_id,status,owner,id)')
+                if not self.setting(db, 'active_list'):
+                    self.put(db, 'active_list', 1)
                 for column in ("first_name", "last_name", "email"):
                     if column not in columns:
                         db.execute(f"ALTER TABLE leads ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
@@ -438,7 +447,7 @@ class Store:
         lead = db.execute("SELECT * FROM leads WHERE owner=? AND status='callback' AND due<=? ORDER BY due,id LIMIT 1",
                           (user["id"], now)).fetchone()
         if not lead:
-            lead = db.execute("SELECT * FROM leads WHERE status='queued' AND owner=? ORDER BY id LIMIT 1", (user["id"],)).fetchone()
+            lead = db.execute("SELECT * FROM leads WHERE status='queued' AND owner=? AND list_id=? ORDER BY id LIMIT 1", (user["id"], self.active_list(db)['id'])).fetchone()
         if not lead:
             raise RuleError("Your personal queue is empty and you have no due callbacks. Future callbacks stay yours. Ask your admin for more leads.")
         db.execute("UPDATE leads SET owner=?,status='active',version=version+1,due=NULL,notified=0,call_started=NULL,last_call_seconds=NULL WHERE id=?", (user["id"], lead["id"]))
@@ -459,7 +468,8 @@ class Store:
             raise RuleError("No approved callers in the main group. Approve callers before distributing.")
         users = [self.require(db, uid) for uid in ids]
         users.sort(key=lambda u: (db.execute("SELECT COUNT(*) FROM leads WHERE owner=?", (u["id"],)).fetchone()[0], u["id"]))
-        total = db.execute("SELECT COUNT(*) FROM leads WHERE status='available' AND owner IS NULL").fetchone()[0]
+        list_id = self.active_list(db)['id']
+        total = db.execute("SELECT COUNT(*) FROM leads WHERE status='available' AND owner IS NULL AND list_id=?", (list_id,)).fetchone()[0]
         base, remainder = divmod(total, len(users))
         allocations = [(u, base + int(i < remainder)) for i, u in enumerate(users)]
         if not total:
@@ -468,7 +478,7 @@ class Store:
         db.execute("CREATE TEMP TABLE distribution_leads(seq INTEGER PRIMARY KEY,lead_id INTEGER UNIQUE NOT NULL)")
         try:
             db.executemany("INSERT INTO distribution_recipients VALUES(?,?)", [(i, u["id"]) for i, u in enumerate(users)])
-            db.execute("INSERT INTO distribution_leads(lead_id) SELECT id FROM leads WHERE status='available' AND owner IS NULL ORDER BY id")
+            db.execute("INSERT INTO distribution_leads(lead_id) SELECT id FROM leads WHERE status='available' AND owner IS NULL AND list_id=? ORDER BY id", (list_id,))
             db.execute("""UPDATE leads SET status='queued',owner=(
                 SELECT r.user_id FROM distribution_leads d JOIN distribution_recipients r
                 ON r.slot=(d.seq-1) % ? WHERE d.lead_id=leads.id)
@@ -495,9 +505,10 @@ class Store:
             db.execute("""INSERT INTO rebalance_plan(lead_id,old_owner)
                 SELECT l.id,l.owner FROM leads l
                 WHERE (l.status='queued' OR (l.status='available' AND l.owner IS NULL))
+                AND l.list_id=?
                 AND l.call_started IS NULL AND l.last_call_seconds IS NULL AND l.due IS NULL
                 AND NOT EXISTS(SELECT 1 FROM events e WHERE e.lead_id=l.id AND e.kind!='queue_rebalanced')
-                AND NOT EXISTS(SELECT 1 FROM users u WHERE u.note_lead=l.id)""")
+                AND NOT EXISTS(SELECT 1 FROM users u WHERE u.note_lead=l.id)""", (self.active_list(db)['id'],))
             db.execute("CREATE INDEX rebalance_owners ON rebalance_plan(old_owner,new_owner,lead_id)")
             counts = dict(db.execute("SELECT old_owner,COUNT(*) FROM rebalance_plan GROUP BY old_owner").fetchall())
             # Give remainder slots to existing larger queues to avoid needless moves.
@@ -530,7 +541,8 @@ class Store:
     def queue_counts(self, db, user_id):
         counts = {r["status"]: r["n"] for r in db.execute(
             "SELECT status,COUNT(*) n FROM leads WHERE owner=? GROUP BY status", (user_id,))}
-        return {"ready": counts.get("queued", 0), "active": counts.get("active", 0),
+        ready = db.execute("SELECT COUNT(*) FROM leads WHERE owner=? AND status='queued' AND list_id=?", (user_id, self.active_list(db)['id'])).fetchone()[0]
+        return {"ready": ready, "active": counts.get("active", 0),
                 "callbacks": counts.get("callback", 0), "total": sum(counts.values())}
 
     def start_call(self, db, user, lead_id, version, now=None):
@@ -601,7 +613,39 @@ class Store:
         self.event(db, lead, user, "undo", f"Reopened outcome event #{event['id']}; existing notes retained.")
         return self.current(db, user)
 
-    def import_rows(self, db, rows):
+    def active_list(self, db):
+        row = db.execute('SELECT * FROM lead_lists WHERE id=?', (int(self.setting(db, 'active_list', '1')),)).fetchone()
+        if not row:
+            raise RuleError('Active lead list is missing. Ask your admin to use /lists and /use NUMBER.')
+        return row
+
+    def get_or_create_list(self, db, name):
+        name = ' '.join(name.split())
+        if not name or len(name) > 80:
+            raise RuleError('Use a list name between 1 and 80 characters as the CSV caption.')
+        db.execute('INSERT OR IGNORE INTO lead_lists(name,created) VALUES(?,?)', (name, time.time()))
+        return db.execute('SELECT * FROM lead_lists WHERE name=? COLLATE NOCASE', (name,)).fetchone()
+
+    def select_list(self, db, value):
+        if value.isascii() and value.isdecimal():
+            row = db.execute('SELECT * FROM lead_lists WHERE id=?', (int(value),)).fetchone()
+        else:
+            row = db.execute('SELECT * FROM lead_lists WHERE name=? COLLATE NOCASE', (value.strip(),)).fetchone()
+        if not row:
+            raise RuleError('List not found. Send /lists, then /use NUMBER.')
+        self.put(db, 'active_list', row['id'])
+        return row
+
+    def request_rebalance(self, db, admin_id):
+        revision = int(self.setting(db, 'rebalance_requested', '0')) + 1
+        self.put(db, 'rebalance_requested', revision)
+        self.put(db, 'rebalance_admin', admin_id)
+        # Preserve retry-after across repeated approvals/list changes.
+
+    def import_rows(self, db, rows, list_id=None):
+        list_id = self.active_list(db)['id'] if list_id is None else list_id
+        if not db.execute('SELECT 1 FROM lead_lists WHERE id=?', (list_id,)).fetchone():
+            raise RuleError('Lead list not found.')
         added, duplicates = 0, []
         for record in rows:
             if len(record) == 4:  # Compatibility with original business-only imports.
@@ -612,8 +656,8 @@ class Store:
             if any(db.execute("SELECT 1 FROM phone_index WHERE phone=?", (p,)).fetchone() for p in phones):
                 duplicates.append(line)
                 continue
-            lead_id = db.execute("INSERT INTO leads(business,address,phones,first_name,last_name,email,created) VALUES(?,?,?,?,?,?,?)",
-                                 (business, address, json.dumps(phones), first_name, last_name, email, time.time())).lastrowid
+            lead_id = db.execute("INSERT INTO leads(business,address,phones,first_name,last_name,email,created,list_id) VALUES(?,?,?,?,?,?,?,?)",
+                                 (business, address, json.dumps(phones), first_name, last_name, email, time.time(), list_id)).lastrowid
             db.executemany("INSERT INTO phone_index VALUES(?,?)", [(p, lead_id) for p in phones])
             added += 1
         return added, duplicates

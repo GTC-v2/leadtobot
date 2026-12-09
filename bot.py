@@ -14,11 +14,12 @@ import urllib.error
 import urllib.request
 
 from access_control import AccessControl
+from lead_lists import AutoRebalance
 
 from store import Store, RuleError, HOME, keyboard, team, agent_label, parse_csv
 
 LOG = logging.getLogger("leadbot")
-BOT_VERSION = "Telegram Lead Desk 1.13.0-access-control"
+BOT_VERSION = "Telegram Lead Desk 1.14.0-lead-lists"
 SHIFT_HEADING = "🎯 Shift started — time to run it up!"
 
 
@@ -138,6 +139,8 @@ Admin commands (private chat):
 /lead NUMBER [page] — view any lead and its full notes privately
 /stats — lead and notification counts
 /import — show CSV instructions, then upload the file
+/lists [page] — list uploaded lead lists (admins only)
+/use NUMBER — activate a list and automatically balance untouched leads
 /distribute [@usernames] — split all unassigned leads evenly
 /rebalance — evenly share untouched leads across all eligible callers
 /queues [page] — see each member's reserved lead counts
@@ -163,6 +166,7 @@ class Bot:
         self.caller_workers = 16
         self.delivery_workers = 16
         self.access = AccessControl(self)
+        self.auto_rebalance = AutoRebalance(self)
         self.last_send = {}
         self.membership_cache = {}
         self.membership_lock = threading.Lock()
@@ -226,9 +230,10 @@ class Bot:
             known = db.execute("SELECT * FROM users WHERE telegram_id=?", (uid,)).fetchone()
             unlocked = self.access.unlocked(db, known)
             paused = self.s.setting(db, "bot_paused", "0") == "1"
+            selected_list_id = self.s.active_list(db)['id']
         # Network checks precede the transaction; failures leave the update unacknowledged.
         member = False
-        admin_action = is_admin and command in {"/users", "/who", "/lead", "/approve", "/revoke", "/stats", "/import", "/distribute", "/rebalance", "/queues", "/retrylogs", "/pause", "/resume", "/botstatus", "/setpassword", "/lock", "/sessionpolicy", "/help", "/start", "/id"}
+        admin_action = is_admin and command in {"/users", "/who", "/lead", "/approve", "/revoke", "/stats", "/import", "/lists", "/use", "/distribute", "/rebalance", "/queues", "/retrylogs", "/pause", "/resume", "/botstatus", "/setpassword", "/lock", "/sessionpolicy", "/help", "/start", "/id"}
         if private and group and unlocked and not paused and not admin_action and command not in {"/login", "/logout", "/start", "/help", "/id"}:
             member = self.membership(group, uid)
         csv_result = None
@@ -262,7 +267,7 @@ class Bot:
                         skipped.append((candidate["id"], reason))
                 if not eligible:
                     raise RuleError(f"No eligible callers. Approve at least one non-admin human member of the main group, then run {command}. No leads changed.")
-                distribution = (group, eligible, skipped)
+                distribution = (group, eligible, skipped, selected_list_id)
             except RuleError as e:
                 distribution_error = str(e)
         bind_ok = False
@@ -369,11 +374,37 @@ class Bot:
             self.access.require(db, user)
             self.lead_details(db, user, arg)
             return
+        if admin and command == '/lists':
+            try:
+                page = max(1, int(arg or '1'))
+            except ValueError:
+                raise RuleError('Use /lists or /lists 2.')
+            active = self.s.active_list(db)
+            rows = db.execute('''SELECT p.id,p.name,COUNT(l.id) total,
+                    SUM(CASE WHEN l.status='available' THEN 1 ELSE 0 END) available,
+                    SUM(CASE WHEN l.status='queued' THEN 1 ELSE 0 END) queued
+                FROM lead_lists p LEFT JOIN leads l ON l.list_id=p.id GROUP BY p.id
+                ORDER BY p.id LIMIT 8 OFFSET ?''', ((page-1)*8,)).fetchall()
+            text = f"Lead lists · page {page}\nActive: {active['id']} · {active['name']}\n"
+            for row in rows:
+                text += f"\n{row['id']} · {row['name']}\nTotal: {row['total']:,} · Unassigned: {row['available']:,} · Queued: {row['queued']:,}\n"
+            text += f'\nSelect: /use NUMBER\nNext page: /lists {page+1}'
+            self.s.send(db, cid, text)
+            return
+        if admin and command == '/use':
+            selected = self.s.select_list(db, arg)
+            self.s.request_rebalance(db, user['id'])
+            self.s.send(db, cid, f"Active list: {selected['id']} · {selected['name']}\n"
+                        'Automatic balancing scheduled for untouched leads. Current leads and callbacks stay with their owners. '
+                        'If paused, balancing waits for /resume. No group connection means it waits for /bindgroup.')
+            return
         if admin and command in {"/distribute", "/rebalance"}:
             if distribution_error:
                 raise RuleError(distribution_error)
             if not distribution or distribution[0] != self.s.setting(db, "group"):
                 raise RuleError(f"Main group changed. Run {command} again.")
+            if len(distribution) > 3 and distribution[3] != self.s.active_list(db)['id']:
+                raise RuleError(f'Active list changed. Run {command} again.')
             if command == "/rebalance":
                 allocations, changed = self.s.rebalance(db, distribution[1], user['id'])
                 total = sum(count for _, count in allocations)
@@ -402,14 +433,15 @@ class Bot:
                 page = max(1, int(arg or "1"))
             except ValueError:
                 raise RuleError("Use /queues or /queues 2")
-            unassigned = db.execute("SELECT COUNT(*) FROM leads WHERE status='available' AND owner IS NULL").fetchone()[0]
+            selected = self.s.active_list(db)
+            unassigned = db.execute("SELECT COUNT(*) FROM leads WHERE status='available' AND owner IS NULL AND list_id=?", (selected['id'],)).fetchone()[0]
             rows = db.execute("SELECT * FROM users ORDER BY id LIMIT 8 OFFSET ?", ((page - 1) * 8,)).fetchall()
-            text = f"Personal queues · page {page}\nUnassigned: {unassigned:,}\n"
+            text = f"Personal queues · page {page}\nActive list: {selected['name']}\nUnassigned: {unassigned:,}\n"
             for recipient in rows:
                 c = self.s.queue_counts(db, recipient["id"])
                 text += (f"\n{agent_label(recipient)} · {recipient['name']} · {'approved' if recipient['approved'] else 'not approved'}\n"
                          f"Ready: {c['ready']:,} · Active: {c['active']} · Callbacks: {c['callbacks']:,} · Total owned: {c['total']:,}\n")
-            text += f"\nTotal owned includes completed leads. Next page: /queues {page + 1}"
+            text += f"\nReady counts are for the active list. Active calls, callbacks and total owned include all lists. Next page: /queues {page + 1}"
             self.s.send(db, cid, text)
             return
         if admin and command == "/users":
@@ -441,12 +473,12 @@ class Bot:
             self.s.send(db, cid, f"Requeued {count} failed group notifications.")
             return
         if admin and command == "/import":
-            self.s.send(db, cid, "Send the normalized CSV UTF-8 file here. Standard columns:\n"
+            self.s.send(db, cid, "Send the normalized CSV UTF-8 file here. Add a caption to name the list; otherwise its filename is used.\nStandard columns:\n"
                         "business_name,first_name,last_name,email,phone,address\n"
                         "Only phone is required. Business and personal leads can share one file. Blank emails stay blank.\n"
                         "Use international phone numbers beginning with +. Multiple phones use | or ;.\n"
                         "Maximum 5 MB / 20,000 rows. Invalid rows and any row sharing an existing phone are skipped; a summary is returned.\n"
-                        "After importing and approving callers, use /distribute to reserve leads evenly. Until then new leads remain unassigned.")
+                        "After import, use /lists then /use NUMBER to select and balance that list. Approval of a new eligible caller automatically rebalances untouched leads in the active list.")
             return
         if msg.get("document") and not query:
             if not admin:
@@ -454,11 +486,14 @@ class Bot:
             if csv_error:
                 raise RuleError(csv_error)
             rows, errors = csv_result
-            added, duplicates = self.s.import_rows(db, rows)
+            list_name = msg.get('caption', '').strip() or Path(msg['document'].get('file_name', 'Imported leads.csv')).stem
+            lead_list = self.s.get_or_create_list(db, list_name)
+            added, duplicates = self.s.import_rows(db, rows, lead_list['id'])
             self.s.send(db, cid, f"Import complete\nAdded: {added}\nDuplicate rows skipped: {len(duplicates)}\nInvalid rows: {len(errors)}\n"
                         + (f"Duplicate row numbers (first 30): {duplicates[:30]}\n" if duplicates else "")
                         + "\n".join(errors[:12])
-                        + "\nNew leads are unassigned. Approve all callers, then use /distribute (or /distribute @caller1 @caller2 to choose callers).")
+                        + f"\nSaved to list {lead_list['id']}: {lead_list['name']}. New leads are unassigned.\n"
+                        + f"Use /use {lead_list['id']} to activate and balance this list. Duplicates are checked across all lists.")
             group = self.s.setting(db, "group")
             if group:
                 self.s.send(db, int(group), f"📥 {agent_label(user)} imported {added} leads.")
@@ -536,6 +571,7 @@ class Bot:
 
     def change_access(self, db, admin, number, approve, internal=False):
         target = self.find_user(db, number, internal=internal)
+        newly_approved = approve and not target['approved']
         if target["telegram_id"] in self.admins and not approve:
             raise RuleError("Remove configured administrators from ADMIN_IDS and restart before revoking them")
         if approve:
@@ -546,7 +582,10 @@ class Bot:
         db.execute("UPDATE access_credentials SET session_key='',expires=0,epoch=epoch+1 WHERE user_id=?", (target['id'],))
         if approve:
             db.execute("UPDATE leads SET notified=0 WHERE owner=? AND status='callback'", (target["id"],))
-        self.s.send(db, admin["telegram_id"], f"{agent_label(target)}: {'approved' if approve else 'revoked'}. Leads remain reserved.")
+        if newly_approved:
+            self.s.request_rebalance(db, admin['id'])
+        suffix = 'Automatic balancing scheduled for untouched leads in the active list.' if newly_approved else 'Existing reservations retained.'
+        self.s.send(db, admin["telegram_id"], f"{agent_label(target)}: {'approved' if approve else 'revoked'}. {suffix}")
         self.s.send(db, target["telegram_id"], (SHIFT_HEADING + f"\n\nYour access has been approved.\nYour account: {agent_label(target)}\nSend /login YOUR_PASSWORD before accessing leads. Use /help for commands.") if approve else "Your lead access has been revoked.", HOME if approve else None, bold_first_line=approve)
         group = self.s.setting(db, "group")
         if group:
@@ -916,9 +955,11 @@ class Bot:
         stop = threading.Event()
         sender = threading.Thread(target=self.supervise, args=(stop, self.delivery_loop), name="lead-delivery-coordinator")
         callers = threading.Thread(target=self.supervise, args=(stop, self.request_loop), name="lead-caller-coordinator")
+        balancer = threading.Thread(target=self.supervise, args=(stop, self.auto_rebalance.loop), name='lead-auto-balance')
         acknowledgers = [threading.Thread(target=self.supervise, args=(stop, self.acknowledge_loop), name=f'lead-button-ack-{i}') for i in range(2)]
         sender.start()
         callers.start()
+        balancer.start()
         for thread in acknowledgers:
             thread.start()
         try:
@@ -928,6 +969,7 @@ class Bot:
             self.delivery_wakeup.set()
             self.request_wakeup.set()
             callers.join()
+            balancer.join()
             sender.join()
             for thread in acknowledgers:
                 thread.join()

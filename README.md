@@ -1,9 +1,13 @@
-# Leadgenerationalbot — Telegram Lead Desk 1.13.0
+# Leadgenerationalbot — Telegram Lead Desk 1.14.0
 
 Private lead queues for approved group members. This release adds password access,
 username labels, admin pause/resume and 16 caller / 16 delivery workers. Ten
 simultaneous callers are covered by automated tests. Telegram rate limits,
 network faults and the host computer still affect response times.
+
+Version 1.14 adds named lead lists and automatic balancing when a new caller is
+approved. Existing lead ownership, history, credentials and settings are retained
+on upgrade. Previously imported leads are placed in the default `Main` list.
 
 ## Fresh Windows setup
 
@@ -93,11 +97,49 @@ UK `+44` or Australian `+61`). Optional blanks are accepted; emails are unchange
 5 MiB / 20,000 rows. Any row sharing an existing phone is skipped. Convert other
 source headers into this format before upload.
 
-Approve everyone, then send `/distribute` and `/queues`. Distribution reserves
-unassigned leads evenly, keeping existing allocations. Configured bot admins,
-group admins/owners and bot accounts are excluded. Callers log in and use `/next`.
-`/rebalance` moves only untouched reservations; worked leads, active calls, notes
-and callbacks stay with their owners.
+Give each uploaded CSV a caption such as `UK customers` or `Australia customers`.
+The caption becomes its list name; without a caption, the filename is used.
+Uploading another CSV with the same name appends new non-duplicate leads to that
+list. Duplicate phones are checked across **all lists**. Importing does not
+automatically switch the active list or reset previous progress.
+
+Only admins can browse and select lists:
+
+```text
+/lists
+/use 2
+/queues
+```
+
+Use the actual number from `/lists`, or `/use UK customers`. Selection schedules
+automatic balancing of that list's untouched leads among all eligible approved
+callers. Only one list is active at a time. Get next lead draws from that list;
+an existing current lead is kept, and due callbacks from any list still take
+priority. Switching away and back preserves each list's progress and reservations.
+`/queues` shows ready counts for the active list; active calls, callbacks and total
+owned include all lists. `/lists 2` shows the next page of uploaded lists.
+
+When an admin approves a new caller (by command or approval button), the bot
+automatically rebalances remaining untouched leads in the active list. There is
+no need to upload the original CSV again. For example, five callers with 600
+untouched leads between them get 100 each after a sixth eligible caller is approved.
+Current leads, live calls, callbacks, notes and any previously worked/opened leads
+stay with their owners. Completed leads never return to circulation. Only the
+untouched portion is balanced evenly; lifetime totals can differ.
+
+The job runs in the background and survives restart. Simultaneous approvals are
+coalesced; changes to approval or list selection during membership checks cause
+a fresh check. Telegram errors leave queues unchanged and schedule a retry. The
+admin receives completion details privately. A paused bot waits for `/resume`;
+an unbound bot waits for the main group connection. Approval does not bypass the
+shared/individual password requirement. Configured bot admins, main-group
+admins/owners and bot accounts remain excluded. Password login is needed to
+read leads, but not for the admin to reserve a caller's queue.
+
+`/distribute` remains available to reserve only unassigned leads in the active
+list without moving existing reservations. `/rebalance` manually balances its
+untouched leads. Automatic balancing includes all eligible approved callers,
+even if an earlier manual distribution selected a smaller subset.
 
 ## Remote admin control
 
