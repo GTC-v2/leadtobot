@@ -1,3 +1,4 @@
+from auth_fixture import authenticated_registrations
 import concurrent.futures
 import json
 import tempfile
@@ -29,6 +30,7 @@ class FakeTelegram:
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
+        authenticated_registrations(self)
         # Stable identities for existing workflow assertions. Random allocation
         # and concurrent approval are covered separately without this fixture.
         chooser = patch('secrets.choice', side_effect=lambda values: values[0])
@@ -234,7 +236,7 @@ class WorkflowTests(unittest.TestCase):
             self.s.note(db, self.a, "Follow up with the owner")
         with self.s.read() as db:
             messages = "\n".join(r[0] for r in db.execute("SELECT payload FROM outbox WHERE chat_id=-100123"))
-        self.assertIn("TEAM-071", messages)
+        self.assertIn("Alice (USER-2)", messages)
         self.assertIn("Follow up with the owner", messages)
         self.assertNotIn("+12025550001", messages)
         self.assertIn("Alice", messages)

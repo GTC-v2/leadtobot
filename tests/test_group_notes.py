@@ -22,7 +22,7 @@ class GroupNoteTests(unittest.TestCase):
             payloads = [json.loads(r[0]) for r in db.execute('SELECT payload FROM outbox WHERE chat_id=-100123 ORDER BY id')]
             notes = [p for p in payloads if 'added a note' in p['text']]
             self.assertEqual(len(notes), 1)
-            self.assertEqual(notes[0]['text'], f"📝 Test User · TEAM-071 added a note · #{lead['id']}\n\n{note}")
+            self.assertEqual(notes[0]['text'], f"📝 Test User (USER-2) added a note · #{lead['id']}\n\n{note}")
             self.assertNotIn('parse_mode', notes[0])
             self.assertNotIn('entities', notes[0])
             self.assertEqual(db.execute("SELECT detail FROM events WHERE kind='note'").fetchone()[0], note)
@@ -40,7 +40,7 @@ class GroupNoteTests(unittest.TestCase):
             payloads = [json.loads(r[0]) for r in db.execute('SELECT payload FROM outbox WHERE chat_id=-100123 ORDER BY id')]
             self.assertEqual(self.s.current(db, self.a)['call_started'], running['call_started'])
         note_chunks = payloads[1:]
-        self.assertEqual(''.join(p['text'] for p in note_chunks), f"📝 Alice · TEAM-071 added a note · #{lead['id']}\n\n{note}")
+        self.assertEqual(''.join(p['text'] for p in note_chunks), f"📝 Alice (USER-2) added a note · #{lead['id']}\n\n{note}")
         self.assertTrue(all(len(p['text'].encode('utf-16-le')) // 2 <= 3500 for p in note_chunks))
 
 

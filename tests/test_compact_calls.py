@@ -29,7 +29,7 @@ class CompactCallTests(unittest.TestCase):
         self.finish(first, 'no_answer')
         messages = self.group_messages()
         self.assertEqual(len(messages), 1)
-        self.assertIn('Alice · TEAM-071 called — no answer', messages[0])
+        self.assertIn('Alice (USER-2) called — no answer', messages[0])
         self.assertNotIn('\n', messages[0])
         self.assertNotIn('Example 1', messages[0])
         self.assertNotIn('+1202555', messages[0])

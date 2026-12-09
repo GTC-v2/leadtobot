@@ -30,7 +30,7 @@ class SeniorTransferTests(unittest.TestCase):
             payload = json.loads(db.execute('SELECT payload FROM outbox ORDER BY id DESC LIMIT 1').fetchone()[0])
         rows = payload['reply_markup']['inline_keyboard']
         self.assertEqual([row[0]['text'] for row in rows],
-                         ['✅ End call', '🤝 Transfer to senior', '📝 Add notes', '⏰ End & callback', '🚫 End & do not contact'])
+                         ['📞 Phone contact', '✅ End call', '🤝 Transfer to senior', '📝 Add notes', '⏰ End & callback', '🚫 End & do not contact'])
         self.assertTrue(all(len(row) == 1 for row in rows))
 
     def test_transfer_timer_survives_restart_group_log_and_notes_then_next(self):
@@ -44,7 +44,7 @@ class SeniorTransferTests(unittest.TestCase):
             self.assertEqual((lead['status'], lead['owner'], lead['last_call_seconds'], lead['call_started']), ('transferred', self.a['id'], 135, None))
             self.assertEqual(event['duration_seconds'], 135)
             group = '\n'.join(json.loads(r[0])['text'] for r in db.execute('SELECT payload FROM outbox WHERE chat_id=-100123'))
-            self.assertIn('Alice · TEAM-071 transferred to a senior · 2 minutes 15 seconds before transfer', group)
+            self.assertIn('Alice (USER-2) transferred to a senior · 2 minutes 15 seconds before transfer', group)
             self.assertIn('Senior is handling the follow-up.', group)
             self.assertNotIn('Example 1', group)
             next_lead = self.s.next(db, self.a)

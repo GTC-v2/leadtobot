@@ -57,9 +57,13 @@ def reset(path, *, apply=False, lead_policy=None):
                 db.execute("""UPDATE leads SET owner=NULL,
                     status=CASE WHEN status IN ('available','queued') THEN 'available' ELSE 'archived' END,
                     version=version+1,due=NULL,notified=0,call_started=NULL""")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='access_credentials'").fetchone():
+                db.execute("DELETE FROM access_credentials")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox'").fetchone():
+                db.execute("DELETE FROM inbox")
             db.execute("DELETE FROM users")
             # Keep update offset and processed-update IDs; never replay old actions.
-            db.execute("DELETE FROM settings WHERE key!='offset'")
+            db.execute("DELETE FROM settings WHERE key NOT IN ('offset','receive_offset','access_proof_key','access_mode','access_session_hours')")
             db.execute("INSERT INTO settings(key,value) VALUES('new_group_reset',?)", (stamp,))
             # Do not reset AUTOINCREMENT: old approval buttons and lead buttons
             # must never resolve to new people or new leads.

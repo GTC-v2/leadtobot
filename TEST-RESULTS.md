@@ -1,26 +1,31 @@
-# Validation: 1.4.2-mobile-welcome
+# Version 1.13.0 validation
 
-Command: `python -m unittest discover -s tests -q`
+Result: **187 tests passed** on 9 December 2026 in the local Linux test
+environment. Python compilation and `git diff --check` also passed.
 
-Result: **73 tests passed; 0 failures; 0 errors.**
+Run `python -m unittest discover -s tests -v` from the repository root.
 
-The suite includes:
+Coverage includes:
 
-- Bold shift heading and branded welcome, with pending-user approval still enforced.
-- Caller allocation counts hidden in distribution messages and /queue; admin counts retained.
-- Long mobile buttons placed in their own rows, preserving their callback actions.
+- Ten callers entering membership checks simultaneously and receiving unique
+  leads; ordered outcome/next actions; stalled callers/group deliveries not
+  blocking other callers; durable work surviving restart.
+- Required approval and password login, admin lead inspection, logout, expiry,
+  resets, revoke, shared/individual mode, daily/persistent sessions, attempt
+  lockout, signed proof tampering and stale login rejection.
+- Password redaction before inbox insertion (including accidental group messages),
+  and username changes retaining permanent account ownership.
+- Pause/resume surviving restart, unchanged leads while paused, and pausing during
+  membership lookup blocking subsequent private lead delivery.
+- Empty fresh setup, refusal to overwrite configuration, explicit old-database
+  preview/deletion and refusal to delete a running or new bot database.
+- Existing imports, reservations, rebalance, notes, callbacks, undo/history,
+  senior transfer, compact group logs and contact-card cooldowns.
 
-- Configured bot admins, Telegram group admins/owners and bot accounts excluded from new distribution.
-- Explicit team IDs cannot override those exclusions; invalid selections do not partially allocate.
-- No eligible callers leaves all available leads unassigned.
-- 1,003 leads split evenly: three recipients get 101, seven get 100.
-- Concurrent requests never assign a lead to two users.
-- Concurrent/repeated distributions allocate each lead once.
-- Empty personal queues never take from another caller or the unassigned pool.
-- Database rollback, duplicate phone imports, membership/API failure retries and command permissions.
-- Existing ownership, notes, callbacks, timers and previous admin test assignments preserved.
-- Contact-field migration, private record access, compact group notifications, Undo and backups.
+Existing workflow fixtures pre-authenticate callers when testing lead operations.
+Access-control tests use actual scrypt and do not bypass the password gate.
+All tests use temporary databases and synthetic records.
 
-The tests use temporary databases and simulated Telegram API responses. Two simulated code-503 notification delays are intentional failure/retry checks; the suite completes successfully. No real Telegram messages or phone calls are sent by these tests. Live bot operation must be checked after installing with your own configuration.
-
-The unchanged allocation engine previously passed a 1,000,003-record synthetic distribution check in 5.80 seconds in the build environment. This is not a claim about Telegram upload limits, production throughput or Windows performance.
+These are automated local checks, not a live Telegram load test. Network issues,
+Telegram rate limits and host sleep still affect responsiveness. The Windows
+installation and iPhone contact dialing must be checked after configuration.

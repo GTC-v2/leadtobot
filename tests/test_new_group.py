@@ -60,7 +60,7 @@ class NewGroupTests(unittest.TestCase):
                 bot.change_access(db, admin, str(pending['id']), True, internal=True)
                 choose.assert_called_once()
             messages = '\n'.join(json.loads(r[0])['text'] for r in db.execute('SELECT payload FROM outbox WHERE chat_id=2'))
-            self.assertIn(f'Your ID: TEAM-{assigned:03d}', messages)
+            self.assertIn(f"Your account: Caller (USER-{pending['id']})", messages)
         self.s = Store(self.path)
         with self.s.read() as db:
             self.assertEqual(db.execute('SELECT team_number FROM users WHERE id=?', (pending['id'],)).fetchone()[0], assigned)

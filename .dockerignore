@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 .venv
 data
 backups
@@ -7,3 +9,9 @@ tests
 *.sqlite3*
 *.lock
 .git
+logs
+*.log
+*.csv
+*.tsv
+*.xlsx
+*.zip

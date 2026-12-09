@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import re
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -29,9 +30,10 @@ def duration_text(seconds):
 
 
 def agent_label(user):
-    name = " ".join(user["name"].split())[:45] or team(user["team_number"])
-    username = f" (@{user['username']})" if user["username"] else ""
-    return f"{name}{username} · {team(user['team_number'])}"
+    if user["username"]:
+        return "@" + user["username"]
+    name = " ".join(user["name"].split())[:45] or "Member"
+    return f"{name} (USER-{user['id']})"
 
 
 def keyboard(*rows):
@@ -150,12 +152,25 @@ class Store:
                     sent REAL,dead INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS pending_notifications ON outbox(chat_id,id) WHERE sent IS NULL AND dead=0;
                 CREATE TABLE IF NOT EXISTS updates(id INTEGER PRIMARY KEY,created REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS inbox(
+                    id INTEGER PRIMARY KEY,actor TEXT NOT NULL,payload TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,next_try REAL NOT NULL DEFAULT 0,
+                    created REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS inbox_by_actor ON inbox(actor,id);
+                CREATE TABLE IF NOT EXISTS access_credentials(
+                    user_id INTEGER PRIMARY KEY REFERENCES users(id), password_hash TEXT NOT NULL DEFAULT '',
+                    session_key TEXT NOT NULL DEFAULT '', expires REAL NOT NULL DEFAULT 0,
+                    failures INTEGER NOT NULL DEFAULT 0, blocked_until REAL NOT NULL DEFAULT 0,
+                    epoch INTEGER NOT NULL DEFAULT 0);
             ''')
             # Additive migration: preserve all existing identities, assignments,
             # outcomes, notes, callbacks and queued messages. Safe to rerun.
             db.execute("PRAGMA foreign_keys=OFF")
             db.execute("BEGIN IMMEDIATE")
             try:
+                for key, value in (("access_mode", "individual"), ("access_session_hours", "24"), ("access_proof_key", secrets.token_hex(32))):
+                    if not self.setting(db, key):
+                        self.put(db, key, value)
                 user_columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
                 if "team_number" not in user_columns:
                     db.execute("ALTER TABLE users ADD COLUMN team_number INTEGER CHECK(team_number BETWEEN 70 AND 120)")
@@ -188,6 +203,18 @@ class Store:
                 event_columns = {row["name"] for row in db.execute("PRAGMA table_info(events)")}
                 if "duration_seconds" not in event_columns:
                     db.execute("ALTER TABLE events ADD COLUMN duration_seconds INTEGER")
+                outbox_columns = {row["name"] for row in db.execute("PRAGMA table_info(outbox)")}
+                if "membership_hold" not in outbox_columns:
+                    db.execute("ALTER TABLE outbox ADD COLUMN membership_hold INTEGER NOT NULL DEFAULT 0")
+                if "delivery_method" not in outbox_columns:
+                    db.execute("ALTER TABLE outbox ADD COLUMN delivery_method TEXT NOT NULL DEFAULT 'sendMessage'")
+                    for row in db.execute("SELECT id,payload FROM outbox WHERE payload LIKE '%sendContact%'").fetchall():
+                        if json.loads(row['payload']).get('_method') == 'sendContact':
+                            db.execute("UPDATE outbox SET delivery_method='sendContact' WHERE id=?", (row['id'],))
+                # Retain legacy contact waits even if the original card is stale.
+                held_until = db.execute("SELECT MAX(next_try) FROM outbox WHERE delivery_method='sendContact' AND sent IS NULL AND dead=0 AND attempts>0").fetchone()[0] or 0
+                if held_until > float(self.setting(db, 'telegram_contact_pause_until', '0')):
+                    self.put(db, 'telegram_contact_pause_until', held_until)
                 if db.execute("PRAGMA foreign_key_check").fetchone():
                     raise RuleError("Database relationships failed validation; migration rolled back.")
                 db.commit()
@@ -235,6 +262,10 @@ class Store:
         uid = telegram_user["id"]
         name = " ".join(telegram_user.get(k, "") for k in ("first_name", "last_name")).strip()[:200]
         username = telegram_user.get("username", "")[:100]
+        if username:
+            # A newly observed username owner supersedes stale cached names;
+            # ownership and permissions always remain on immutable Telegram IDs.
+            db.execute("UPDATE users SET username='' WHERE lower(username)=lower(?) AND telegram_id!=?", (username, uid))
         exists = db.execute("SELECT id FROM users WHERE telegram_id=?", (uid,)).fetchone()
         if not exists:
             db.execute("INSERT INTO users(telegram_id,name,username,approved,created,team_number) VALUES(?,?,?,?,?,?)",
@@ -264,7 +295,7 @@ class Store:
         return number
 
     def team_label(self, db, user_id):
-        return team(db.execute("SELECT team_number FROM users WHERE id=?", (user_id,)).fetchone()[0])
+        return agent_label(db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
     def send(self, db, chat_id, text, markup=None, guard_user=None, guard_lead=None, guard_version=None, bold_first_line=False):
         # Plain text prevents imported names and notes from injecting Telegram formatting.
@@ -368,9 +399,35 @@ class Store:
                           [("🚫 Do not contact", f"dnc:{token}")],
                           [("📂 Go back", "back"), ("⏰ My callbacks", "callbacks")])
             prompt = "Tap Answered when the person answers to start the timer, or record another outcome."
-        self.send(db, user["telegram_id"], f"{team(user['team_number'])} · CURRENT LEAD\n{self.describe(lead)}\n"
+        phones = json.loads(lead['phones'])
+        phone_rows = [[{'text': '📞 Phone contact' + (f' {i + 1}' if len(phones) > 1 else ''),
+                        'callback_data': f'phone:{token}:{i}'}] for i in range(len(phones))]
+        markup['inline_keyboard'] = phone_rows + markup['inline_keyboard']
+        prompt += "\nPhone contact sends a separate contact card when available. If unavailable, copy the number into your phone's dialer."
+        self.send(db, user["telegram_id"], f"{agent_label(user)} · CURRENT LEAD\n{self.describe(lead)}\n"
                   + prompt, markup,
                   guard_user=user["id"], guard_lead=lead["id"], guard_version=lead["version"])
+
+    def phone_contact(self, db, user, lead, index=0):
+        """Send only an owned, current lead's stored phone as a native contact."""
+        lead = self.owned(db, user, lead['id'], lead['version'])
+        phones = json.loads(lead['phones'])
+        if index < 0 or index >= len(phones):
+            raise RuleError("Phone not found. Use /current.")
+        paused_until = float(self.setting(db, 'telegram_contact_pause_until', '0'))
+        if paused_until > time.time():
+            raise RuleError(f"Phone contact cards are paused until {self.stamp(paused_until)}. Your lead is unchanged. For now, copy its number into your phone's dialer.")
+        first = lead['first_name'] or lead['business'] or f"Lead #{lead['id']}"
+        payload = {'_method': 'sendContact', 'phone_number': phones[index],
+                   'first_name': first[:128]}
+        if lead['last_name']:
+            payload['last_name'] = lead['last_name'][:128]
+        encoded = json.dumps(payload)
+        if db.execute("SELECT 1 FROM outbox WHERE guard_user=? AND guard_lead=? AND guard_version=? AND delivery_method='sendContact' AND payload=? AND sent IS NULL AND dead=0",
+                      (user['id'], lead['id'], lead['version'], encoded)).fetchone():
+            raise RuleError("This phone contact is already queued. Please wait; your lead is unchanged.")
+        db.execute("INSERT INTO outbox(chat_id,payload,guard_user,guard_lead,guard_version,delivery_method) VALUES(?,?,?,?,?,'sendContact')",
+                   (user['telegram_id'], encoded, user['id'], lead['id'], lead['version']))
 
     def next(self, db, user, now=None):
         self.require(db, user["id"])
@@ -421,6 +478,54 @@ class Store:
             db.execute("DROP TABLE distribution_leads")
             db.execute("DROP TABLE distribution_recipients")
         return allocations
+
+    def rebalance(self, db, user_ids, admin_id):
+        """Balance never-opened leads atomically; retain as many owners as possible.
+
+        Eligibility is checked by Bot before this write transaction. Any work
+        history, timer, callback date or pending note target protects a lead.
+        Rebalance audit entries do not count as work on later runs.
+        """
+        users = [self.require(db, uid) for uid in sorted(set(user_ids))]
+        if not users:
+            raise RuleError("No eligible callers. No leads changed.")
+        db.execute("""CREATE TEMP TABLE rebalance_plan(
+            lead_id INTEGER PRIMARY KEY, old_owner INTEGER, new_owner INTEGER)""")
+        try:
+            db.execute("""INSERT INTO rebalance_plan(lead_id,old_owner)
+                SELECT l.id,l.owner FROM leads l
+                WHERE (l.status='queued' OR (l.status='available' AND l.owner IS NULL))
+                AND l.call_started IS NULL AND l.last_call_seconds IS NULL AND l.due IS NULL
+                AND NOT EXISTS(SELECT 1 FROM events e WHERE e.lead_id=l.id AND e.kind!='queue_rebalanced')
+                AND NOT EXISTS(SELECT 1 FROM users u WHERE u.note_lead=l.id)""")
+            db.execute("CREATE INDEX rebalance_owners ON rebalance_plan(old_owner,new_owner,lead_id)")
+            counts = dict(db.execute("SELECT old_owner,COUNT(*) FROM rebalance_plan GROUP BY old_owner").fetchall())
+            # Give remainder slots to existing larger queues to avoid needless moves.
+            users.sort(key=lambda u: (-counts.get(u['id'], 0), u['id']))
+            total = db.execute("SELECT COUNT(*) FROM rebalance_plan").fetchone()[0]
+            base, remainder = divmod(total, len(users))
+            allocations = [(u, base + int(i < remainder)) for i, u in enumerate(users)]
+            for user, target in allocations:
+                db.execute("""UPDATE rebalance_plan SET new_owner=? WHERE lead_id IN (
+                    SELECT lead_id FROM rebalance_plan WHERE old_owner=? ORDER BY lead_id LIMIT ?)""",
+                           (user['id'], user['id'], target))
+            for user, target in allocations:
+                needed = target - min(target, counts.get(user['id'], 0))
+                db.execute("""UPDATE rebalance_plan SET new_owner=? WHERE lead_id IN (
+                    SELECT lead_id FROM rebalance_plan WHERE new_owner IS NULL ORDER BY lead_id LIMIT ?)""",
+                           (user['id'], needed))
+            changed = db.execute("SELECT COUNT(*) FROM rebalance_plan WHERE old_owner IS NOT new_owner").fetchone()[0]
+            db.execute("""INSERT INTO events(lead_id,user_id,kind,detail,created)
+                SELECT lead_id,?,'queue_rebalanced',
+                    'Owner internal ID ' || COALESCE(CAST(old_owner AS TEXT),'unassigned') ||
+                    ' -> ' || CAST(new_owner AS TEXT),?
+                FROM rebalance_plan WHERE old_owner IS NOT new_owner""", (admin_id, time.time()))
+            db.execute("""UPDATE leads SET owner=(SELECT new_owner FROM rebalance_plan WHERE lead_id=leads.id),
+                status='queued',version=version+1
+                WHERE id IN (SELECT lead_id FROM rebalance_plan WHERE old_owner IS NOT new_owner)""")
+            return allocations, changed
+        finally:
+            db.execute("DROP TABLE rebalance_plan")
 
     def queue_counts(self, db, user_id):
         counts = {r["status"]: r["n"] for r in db.execute(
@@ -513,10 +618,14 @@ class Store:
             added += 1
         return added, duplicates
 
-    def due_callbacks(self, db, now=None):
+    def due_callbacks(self, db, now=None, eligible_users=None):
+        if self.setting(db, 'bot_paused', '0') == '1':
+            return
         now = time.time() if now is None else now
         rows = db.execute("SELECT l.*,u.telegram_id FROM leads l JOIN users u ON u.id=l.owner WHERE l.status='callback' AND l.due<=? AND l.notified=0 AND u.approved=1", (now,)).fetchall()
         for lead in rows:
+            if eligible_users is not None and lead["owner"] not in eligible_users:
+                continue
             self.send(db, lead["telegram_id"], f"⏰ CALLBACK DUE\n{self.describe(lead)}"
                       "This lead is reserved for you. Finish your current lead, then Get next lead.", HOME,
                       guard_user=lead["owner"], guard_lead=lead["id"], guard_version=lead["version"])

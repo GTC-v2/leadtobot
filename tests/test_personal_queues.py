@@ -1,3 +1,4 @@
+from auth_fixture import authenticated_registrations
 import concurrent.futures
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import test_bot as workflow_tests
 
 class PersonalQueueTests(unittest.TestCase):
     def setUp(self):
+        authenticated_registrations(self)
         chooser = patch('secrets.choice', side_effect=lambda values: values[0])
         chooser.start()
         self.addCleanup(chooser.stop)
@@ -161,8 +163,8 @@ class PersonalQueueTests(unittest.TestCase):
         self.assertNotIn(self.users[-1]['id'], {r['owner'] for r in records})
         self.assertNotIn(self.users[-2]['id'], {r['owner'] for r in records})
         self.assertIn('1,003 leads across 7 callers', self.texts(100))
-        self.assertIn('TEAM-070 (configured bot admin)', self.texts(100))
-        self.assertIn('TEAM-078 (not in main group)', self.texts(100))
+        self.assertIn('Caller (USER-1) (configured bot admin)', self.texts(100))
+        self.assertIn('Caller 8 (USER-9) (not in main group)', self.texts(100))
 
     def test_explicit_selection_excludes_admin_and_updates_are_idempotent(self):
         update = self.message(1, '/distribute TEAM-071 TEAM-072')

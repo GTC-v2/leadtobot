@@ -1,3 +1,4 @@
+from auth_fixture import authenticated_registrations
 import json
 from pathlib import Path
 import sqlite3
@@ -10,6 +11,7 @@ from store import HOME, Store, parse_csv
 
 class ContactTests(unittest.TestCase):
     def setUp(self):
+        authenticated_registrations(self)
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / 'leads.sqlite3'
         self.s = Store(self.path)
@@ -42,7 +44,7 @@ class ContactTests(unittest.TestCase):
             self.s.note(db, self.user, 'Test call note')
         with self.s.read() as db:
             logs = '\n'.join(json.loads(r[0])['text'] for r in db.execute('SELECT payload FROM outbox WHERE chat_id=-1001'))
-            private = '\n'.join(json.loads(r[0])['text'] for r in db.execute('SELECT payload FROM outbox WHERE chat_id=101'))
+            private = '\n'.join(json.loads(r[0]).get('text', '') for r in db.execute('SELECT payload FROM outbox WHERE chat_id=101'))
         for value in ('First name: Alex', 'Last name: Example', 'Email:  typo@gmailo.com ', '02108'):
             self.assertNotIn(value, logs)
             self.assertIn(value, private)
