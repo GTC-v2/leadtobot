@@ -69,8 +69,8 @@ class AccessControl:
             safe_text += ' ' + target
             if uid not in self.bot.admins:
                 proof['error'] = 'Only configured bot admins can set passwords.'
-            elif not sep or not 12 <= len(password) <= 128:
-                proof['error'] = 'Use /setpassword @username PASSWORD (12–128 characters), or /setpassword all PASSWORD for a shared team password.'
+            elif not sep or not 5 <= len(password) <= 128:
+                proof['error'] = 'Use /setpassword @username PASSWORD (5–128 characters), or /setpassword all PASSWORD for a shared team password.'
             else:
                 proof = {'target': target, 'hash': password_hash(password)}
         else:

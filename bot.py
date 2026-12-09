@@ -19,7 +19,7 @@ from lead_lists import AutoRebalance
 from store import Store, RuleError, HOME, keyboard, team, agent_label, parse_csv
 
 LOG = logging.getLogger("leadbot")
-BOT_VERSION = "Telegram Lead Desk 1.14.0-lead-lists"
+BOT_VERSION = "Telegram Lead Desk 1.14.1-password-length"
 SHIFT_HEADING = "🎯 Shift started — time to run it up!"
 
 
@@ -148,7 +148,7 @@ Admin commands (private chat):
 /pause — pause caller access; progress retained
 /resume — resume caller access
 /botstatus — show pause state and worker capacity
-/setpassword @username PASSWORD — set an individual password (minimum 12 characters)
+/setpassword @username PASSWORD — set an individual password (minimum 5 characters)
 /setpassword all PASSWORD — switch to a shared team password
 /lock @username — require a fresh login
 /sessionpolicy daily|persistent — 24-hour sessions or login until reset

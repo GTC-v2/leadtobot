@@ -41,6 +41,34 @@ class AccessTests(unittest.TestCase):
     def active(self):
         with self.s.read() as db:return self.s.current(db,self.user)
 
+    def test_password_length_boundaries(self):
+        for target in ('all', '@caller'):
+            for length in (4, 5, 128, 129):
+                with self.subTest(target=target, length=length):
+                    update = self.bot.access.prepare(self.msg(f'/setpassword {target} ' + 'x' * length, 100))
+                    proof = self.bot.access.proof(update)
+                    if 5 <= length <= 128:
+                        self.assertIn('hash', proof)
+                        self.assertNotIn('error', proof)
+                    else:
+                        self.assertIn('5–128 characters', proof['error'])
+                        self.assertNotIn('hash', proof)
+
+    def test_five_character_shared_password_login_and_reset(self):
+        self.send('/setpassword all abcde', 100)
+        self.send('/login abcde')
+        with self.s.read() as db:
+            self.assertTrue(self.bot.access.unlocked(db, self.user))
+        self.send('/setpassword all vwxyz', 100)
+        with self.s.read() as db:
+            self.assertFalse(self.bot.access.unlocked(db, self.user))
+        self.send('/login abcde')
+        with self.s.read() as db:
+            self.assertFalse(self.bot.access.unlocked(db, self.user))
+        self.send('/login vwxyz')
+        with self.s.read() as db:
+            self.assertTrue(self.bot.access.unlocked(db, self.user))
+
     def test_approved_users_are_locked_until_password_correct(self):
         self.send('/next'); self.assertIsNone(self.active())
         self.login();self.send('/next');self.assertIsNotNone(self.active())

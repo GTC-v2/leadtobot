@@ -1,6 +1,6 @@
-# Version 1.14.0 validation
+# Version 1.14.1 validation
 
-Result: **202 tests passed** on 9 December 2026 in the local Linux test
+Result: **204 tests passed** on 9 December 2026 in the local Linux test
 environment. Python compilation and `git diff --check` also passed.
 
 Run `python -m unittest discover -s tests -v` from the repository root.

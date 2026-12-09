@@ -1,4 +1,4 @@
-# Leadgenerationalbot — Telegram Lead Desk 1.14.0
+# Leadgenerationalbot — Telegram Lead Desk 1.14.1
 
 Private lead queues for approved group members. This release adds password access,
 username labels, admin pause/resume and 16 caller / 16 delivery workers. Ten
@@ -56,7 +56,7 @@ In the configured admin's PRIVATE bot chat:
 /setpassword @callername REPLACE_WITH_A_PRIVATE_PASSWORD
 ```
 
-Use a unique password of 12–128 characters and share it privately with the member.
+Use a unique password of 5–128 characters and share it privately with the member.
 They send `/login PASSWORD` in their private bot chat. Approval, password login
 and main-group membership are all required. Passwords do not grant approval.
 Admins must also log in to inspect leads with `/lead`; management controls remain
