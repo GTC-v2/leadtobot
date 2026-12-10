@@ -70,7 +70,7 @@ class LeadListTests(unittest.TestCase):
             for lead in live:self.assertEqual(dict(db.execute('SELECT * FROM leads WHERE id=?',(lead['id'],)).fetchone()),lead)
             self.assertEqual(events,[tuple(r) for r in db.execute("SELECT * FROM events WHERE kind!='queue_rebalanced'")])
 
-    def test_switch_preserves_current_and_old_callback_then_uses_new_list(self):
+    def test_switch_preserves_current_then_pauses_old_callback_and_uses_new_list(self):
         u=self.users[0]
         with self.s.tx() as db:
             current=self.s.next(db,u)
@@ -80,10 +80,112 @@ class LeadListTests(unittest.TestCase):
             self.assertEqual(self.s.next(db,u)['id'],old_id)
             self.s.finish(db,u,current['id'],current['version'],'callback',1)
             db.execute('UPDATE leads SET due=0 WHERE id=?',(old_id,))
-            callback=self.s.next(db,u)
-            self.assertEqual(callback['id'],old_id)
-            self.s.finish(db,u,callback['id'],callback['version'],'no_answer')
+            new_lead=self.s.next(db,u)
+            self.assertEqual(new_lead['list_id'],self.b['id'])
+            self.assertEqual(db.execute('SELECT status FROM leads WHERE id=?',(old_id,)).fetchone()[0],'callback')
+            self.s.finish(db,u,new_lead['id'],new_lead['version'],'no_answer')
+            self.s.select_list(db,str(self.a['id']))
+            self.assertEqual(self.s.next(db,u)['id'],old_id)
+
+    def test_switch_keeps_running_timer_transfer_and_notes(self):
+        u=self.users[0]
+        with self.s.tx() as db:
+            lead=self.s.next(db,u)
+            lead=dict(self.s.start_call(db,u,lead['id'],lead['version'],now=100))
+            self.s.select_list(db,str(self.b['id']))
+            self.s.distribute(db,[u['id']])
+            self.assertEqual(dict(self.s.current(db,u)),lead)
+            self.s.finish(db,u,lead['id'],lead['version'],'transferred',now=145)
+            self.s.note(db,u,'Transfer notes after list switch')
+            old=db.execute('SELECT * FROM leads WHERE id=?',(lead['id'],)).fetchone()
+            self.assertEqual((old['status'],old['last_call_seconds'],old['owner']),('transferred',45,u['id']))
             self.assertEqual(self.s.next(db,u)['list_id'],self.b['id'])
+            self.assertEqual(db.execute("SELECT detail FROM events WHERE lead_id=? AND kind='note'",(lead['id'],)).fetchone()[0],'Transfer notes after list switch')
+
+    def test_queued_callback_reminder_retires_and_resumes_on_reselect(self):
+        u=self.users[0]
+        with self.s.tx() as db:
+            lead=self.s.next(db,u)
+            self.s.finish(db,u,lead['id'],lead['version'],'callback',1,now=0)
+            self.s.due_callbacks(db,now=4000)
+            reminder=db.execute("SELECT id FROM outbox WHERE guard_lead IS NOT NULL AND payload LIKE '%CALLBACK DUE%' ORDER BY id DESC").fetchone()[0]
+            before=dict(db.execute('SELECT * FROM leads WHERE id=?',(lead['id'],)).fetchone())
+            self.s.select_list(db,str(self.b['id']))
+            self.assertEqual(db.execute('SELECT dead FROM outbox WHERE id=?',(reminder,)).fetchone()[0],2)
+            self.s.due_callbacks(db,now=4000)
+            self.assertEqual(db.execute("SELECT count(*) FROM outbox WHERE guard_lead IS NOT NULL AND payload LIKE '%CALLBACK DUE%' AND dead=0").fetchone()[0],0)
+            after=dict(db.execute('SELECT * FROM leads WHERE id=?',(lead['id'],)).fetchone())
+            before['notified']=0
+            self.assertEqual(after,before)
+            self.s.select_list(db,str(self.a['id']))
+            self.s.due_callbacks(db,now=4000)
+            self.assertEqual(db.execute("SELECT count(*) FROM outbox WHERE guard_lead IS NOT NULL AND payload LIKE '%CALLBACK DUE%' AND dead=0").fetchone()[0],1)
+            self.assertEqual(self.s.next(db,u,now=4000)['id'],lead['id'])
+
+    def test_empty_selected_list_never_falls_back_to_old_callback(self):
+        u=self.users[0]
+        with self.s.tx() as db:
+            lead=self.s.next(db,u)
+            self.s.finish(db,u,lead['id'],lead['version'],'callback',1,now=0)
+            empty=self.s.get_or_create_list(db,'Empty')
+            self.s.select_list(db,str(empty['id']))
+            with self.assertRaisesRegex(RuleError,'queue is empty'):
+                self.s.next(db,u,now=4000)
+            with self.assertRaisesRegex(RuleError,'inactive list'):
+                self.s.undo(db,u)
+            self.assertEqual(db.execute('SELECT status FROM leads WHERE id=?',(lead['id'],)).fetchone()[0],'callback')
+            self.bot.callbacks(db,u)
+            text=json.loads(db.execute('SELECT payload FROM outbox ORDER BY id DESC LIMIT 1').fetchone()[0])['text']
+            self.assertIn('Your callbacks: 0',text)
+            self.assertIn('other lists are paused',text)
+
+    def test_switch_during_callback_delivery_membership_check_blocks_reminder(self):
+        u=self.users[0]
+        self.bot.process(self.update(100,'/setpassword all synthetic-password'))
+        self.bot.process(self.update(101,'/login synthetic-password',uid=u['telegram_id']))
+        with self.s.tx() as db:
+            lead=self.s.next(db,u)
+            self.s.finish(db,u,lead['id'],lead['version'],'callback',1,now=0)
+            self.s.due_callbacks(db,now=4000)
+            row=dict(db.execute("SELECT * FROM outbox WHERE guard_lead IS NOT NULL AND payload LIKE '%CALLBACK DUE%' ORDER BY id DESC").fetchone())
+        def membership(*args):
+            with self.s.tx() as db:self.s.select_list(db,str(self.b['id']))
+            return True
+        with patch.object(self.bot,'membership',side_effect=membership):
+            self.bot.deliver(row,-123)
+        self.assertEqual(self.api.sent,[])
+
+    def test_current_old_list_card_can_still_be_delivered(self):
+        u=self.users[0]
+        self.bot.process(self.update(100,'/setpassword all synthetic-password'))
+        self.bot.process(self.update(101,'/login synthetic-password',uid=u['telegram_id']))
+        with self.s.tx() as db:
+            lead=self.s.next(db,u);self.s.card(db,u,lead)
+            row=dict(db.execute('SELECT * FROM outbox ORDER BY id DESC LIMIT 1').fetchone())
+            self.s.select_list(db,str(self.b['id']))
+        self.bot.deliver(row,-123)
+        self.assertEqual(len(self.api.sent),1)
+        self.assertIn('CURRENT LEAD',self.api.sent[0]['text'])
+
+    def test_ten_callers_finish_old_leads_and_get_unique_new_list_leads(self):
+        with self.s.tx() as db:
+            users=self.users+[self.s.register(db,{'id':200+i,'username':f'extra{i}'},True)[0] for i in range(5)]
+            self.s.rebalance(db,[u['id'] for u in users],self.admin['id'])
+            old=[dict(self.s.next(db,u)) for u in users]
+            self.s.select_list(db,str(self.b['id']))
+            self.s.rebalance(db,[u['id'] for u in users],self.admin['id'])
+        gate=threading.Barrier(10,timeout=5)
+        def finish_and_next(pair):
+            u,lead=pair;gate.wait()
+            with self.s.tx() as db:
+                self.assertEqual(self.s.next(db,u)['id'],lead['id'])
+                self.s.finish(db,u,lead['id'],lead['version'],'no_answer')
+                next_lead=self.s.next(db,u)
+                self.assertEqual(next_lead['list_id'],self.b['id'])
+                return next_lead['id']
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+            ids=list(pool.map(finish_and_next,zip(users,old)))
+        self.assertEqual(len(set(ids)),10)
 
     def test_rebalance_only_affects_active_list(self):
         self.bot.process(self.update(1,f"/use {self.b['id']}"));self.bot.auto_rebalance.once()

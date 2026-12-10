@@ -1,11 +1,16 @@
-# Version 1.14.2 validation
+# Version 1.14.3 validation
 
-Result: **208 tests passed** on 9 December 2026 in the local Linux test
+Result: **214 tests passed** on 10 December 2026 in the local Linux test
 environment. Python compilation and `git diff --check` also passed.
 
 Run `python -m unittest discover -s tests -v` from the repository root.
 
 Coverage includes:
+
+- Ten callers finishing old-list leads concurrently and receiving unique new-list
+  leads; running timer, transfer and notes preserved; inactive callback reminders
+  retired and regenerated on reselect; empty-list isolation; inactive Undo blocked;
+  switching during a reminder membership check prevents its delivery.
 
 - Full-name and phone-number CSV aliases, full-name card ordering, optional blanks,
   missing-phone rejection and business-only name fallback.
@@ -15,7 +20,7 @@ Coverage includes:
   membership failure; stale membership/list snapshots discarded; paused jobs;
   durable jobs resumed after restart; a next-lead request racing a rebalance.
 - Named uploads and append behavior, active-list isolation, global phone dedupe,
-  admin-only selection, keeping current leads and old-list callbacks on a switch,
+  admin-only selection, keeping current leads and pausing old-list callbacks on a switch,
   and migration of existing records into Main with unchanged progress.
 
 - Ten callers entering membership checks simultaneously and receiving unique

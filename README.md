@@ -1,4 +1,4 @@
-# Leadgenerationalbot — Telegram Lead Desk 1.14.2
+# Leadgenerationalbot — Telegram Lead Desk 1.14.3
 
 Private lead queues for approved group members. This release adds password access,
 username labels, admin pause/resume and 16 caller / 16 delivery workers. Ten
@@ -114,8 +114,13 @@ Only admins can browse and select lists:
 Use the actual number from `/lists`, or `/use UK customers`. Selection schedules
 automatic balancing of that list's untouched leads among all eligible approved
 callers. Only one list is active at a time. Get next lead draws from that list;
-an existing current lead is kept, and due callbacks from any list still take
-priority. Switching away and back preserves each list's progress and reservations.
+an existing current lead is kept so the caller can finish it. After that, only
+leads and due callbacks from the selected list are served. Other lists' callbacks
+and reminders pause until reselected; their original due times and owners are
+retained. Undo cannot reopen an inactive-list outcome. Read-only history remains
+available. Switching away and back preserves each list's progress and reservations.
+Previously delivered Telegram messages cannot be removed by switching, and a
+send already in flight may still arrive.
 `/queues` shows ready counts for the active list; active calls, callbacks and total
 owned include all lists. `/lists 2` shows the next page of uploaded lists.
 

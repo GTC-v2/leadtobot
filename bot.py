@@ -19,7 +19,7 @@ from lead_lists import AutoRebalance
 from store import Store, RuleError, HOME, keyboard, team, agent_label, parse_csv
 
 LOG = logging.getLogger("leadbot")
-BOT_VERSION = "Telegram Lead Desk 1.14.2-contact-layout"
+BOT_VERSION = "Telegram Lead Desk 1.14.3-list-switch"
 SHIFT_HEADING = "🎯 Shift started — time to run it up!"
 
 
@@ -395,7 +395,7 @@ class Bot:
             selected = self.s.select_list(db, arg)
             self.s.request_rebalance(db, user['id'])
             self.s.send(db, cid, f"Active list: {selected['id']} · {selected['name']}\n"
-                        'Automatic balancing scheduled for untouched leads. Current leads and callbacks stay with their owners. '
+                        'Automatic balancing scheduled. Finish current leads first; next leads come from this list. Callbacks from other lists are paused with progress saved. '
                         'If paused, balancing waits for /resume. No group connection means it waits for /bindgroup.')
             return
         if admin and command in {"/distribute", "/rebalance"}:
@@ -693,11 +693,12 @@ class Bot:
         self.s.send(db, user["telegram_id"], text, guard_user=user["id"])
 
     def callbacks(self, db, user):
-        rows = db.execute("SELECT * FROM leads WHERE owner=? AND status='callback' ORDER BY due LIMIT 15", (user["id"],)).fetchall()
-        total = db.execute("SELECT COUNT(*) FROM leads WHERE owner=? AND status='callback'", (user["id"],)).fetchone()[0]
+        active_list_id = self.s.active_list(db)['id']
+        rows = db.execute("SELECT * FROM leads WHERE owner=? AND list_id=? AND status='callback' ORDER BY due LIMIT 15", (user["id"], active_list_id)).fetchall()
+        total = db.execute("SELECT COUNT(*) FROM leads WHERE owner=? AND list_id=? AND status='callback'", (user["id"], active_list_id)).fetchone()[0]
         self.s.send(db, user["telegram_id"], f"Your callbacks: {total}\n" + ("\n".join(
             f"#{r['id']} · {self.s.display_name(r)[:80]} · {self.s.stamp(r['due'])}" for r in rows) or "None scheduled.")
-            + "\nShowing the next 15. Due callbacks take priority when you request your next lead.", HOME, guard_user=user["id"])
+            + "\nShowing the next 15 from the active list. Due callbacks take priority when you request your next lead. Callbacks from other lists are paused.", HOME, guard_user=user["id"])
 
     def outbox_rows(self):
         with self.s.read() as db:
@@ -748,6 +749,8 @@ class Bot:
                 stale = not user or not user["approved"] or not permitted
                 if row["guard_lead"]:
                     stale = stale or not lead or lead["owner"] != row["guard_user"] or lead["version"] != row["guard_version"]
+                    with self.s.read() as db:
+                        stale = stale or (lead['status'] != 'active' and lead['list_id'] != self.s.active_list(db)['id'])
                 if stale:
                     with self.s.tx() as db:
                         db.execute("UPDATE outbox SET dead=2 WHERE id=?", (row["id"],))
@@ -772,8 +775,10 @@ class Bot:
                     if not self.access.unlocked(db, current_user):
                         return
                     if row['guard_lead']:
-                        current_lead = db.execute('SELECT owner,version FROM leads WHERE id=?', (row['guard_lead'],)).fetchone()
+                        current_lead = db.execute('SELECT owner,version,status,list_id FROM leads WHERE id=?', (row['guard_lead'],)).fetchone()
                         if not current_lead or current_lead['owner'] != row['guard_user'] or current_lead['version'] != row['guard_version']:
+                            return
+                        if current_lead['status'] != 'active' and current_lead['list_id'] != self.s.active_list(db)['id']:
                             return
             stage = method
             self.api.call(method, chat_id=cid, **payload)

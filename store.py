@@ -453,8 +453,8 @@ class Store:
         lead = self.current(db, user)
         if lead:
             return lead
-        lead = db.execute("SELECT * FROM leads WHERE owner=? AND status='callback' AND due<=? ORDER BY due,id LIMIT 1",
-                          (user["id"], now)).fetchone()
+        lead = db.execute("SELECT * FROM leads WHERE owner=? AND list_id=? AND status='callback' AND due<=? ORDER BY due,id LIMIT 1",
+                          (user["id"], self.active_list(db)['id'], now)).fetchone()
         if not lead:
             lead = db.execute("SELECT * FROM leads WHERE status='queued' AND owner=? AND list_id=? ORDER BY id LIMIT 1", (user["id"], self.active_list(db)['id'])).fetchone()
         if not lead:
@@ -615,6 +615,8 @@ class Store:
         if not event or event["kind"] == "undo":
             raise RuleError("There is no latest outcome to undo")
         lead = self.owned(db, user, event["lead_id"], active=False)
+        if lead['list_id'] != self.active_list(db)['id']:
+            raise RuleError("That outcome belongs to an inactive list. Its progress is saved. Ask your admin to select that list before using Undo.")
         if lead["status"] != event["kind"]:
             raise RuleError("This lead has changed since that outcome")
         db.execute("UPDATE leads SET status='active',due=NULL,notified=0,version=version+1,call_started=NULL,last_call_seconds=NULL WHERE id=?", (lead["id"],))
@@ -642,6 +644,11 @@ class Store:
             row = db.execute('SELECT * FROM lead_lists WHERE name=? COLLATE NOCASE', (value.strip(),)).fetchone()
         if not row:
             raise RuleError('List not found. Send /lists, then /use NUMBER.')
+        if row['id'] != self.active_list(db)['id']:
+            # Retire saved reminders on a switch; regenerate due reminders only
+            # for the selected list. Never change ownership, outcome or due time.
+            db.execute("UPDATE outbox SET dead=2 WHERE sent IS NULL AND dead=0 AND guard_lead IN (SELECT id FROM leads WHERE status='callback')")
+            db.execute("UPDATE leads SET notified=0 WHERE status='callback'")
         self.put(db, 'active_list', row['id'])
         return row
 
@@ -675,7 +682,7 @@ class Store:
         if self.setting(db, 'bot_paused', '0') == '1':
             return
         now = time.time() if now is None else now
-        rows = db.execute("SELECT l.*,u.telegram_id FROM leads l JOIN users u ON u.id=l.owner WHERE l.status='callback' AND l.due<=? AND l.notified=0 AND u.approved=1", (now,)).fetchall()
+        rows = db.execute("SELECT l.*,u.telegram_id FROM leads l JOIN users u ON u.id=l.owner WHERE l.list_id=? AND l.status='callback' AND l.due<=? AND l.notified=0 AND u.approved=1", (self.active_list(db)['id'], now)).fetchall()
         for lead in rows:
             if eligible_users is not None and lead["owner"] not in eligible_users:
                 continue
