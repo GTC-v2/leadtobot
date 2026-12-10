@@ -19,7 +19,7 @@ from lead_lists import AutoRebalance
 from store import Store, RuleError, HOME, keyboard, team, agent_label, parse_csv
 
 LOG = logging.getLogger("leadbot")
-BOT_VERSION = "Telegram Lead Desk 1.14.4-adaptive-receive"
+BOT_VERSION = "Telegram Lead Desk 1.14.5-startup-retry"
 SHIFT_HEADING = "🎯 Shift started — time to run it up!"
 
 
@@ -948,11 +948,29 @@ class Bot:
                     LOG.error('Request database unavailable; inbox retained for retry')
                 self.request_wakeup.wait(0.05)
 
+    def startup_check(self, method):
+        attempts = 0
+        while True:
+            try:
+                return self.api.call(method)
+            except ApiError as error:
+                if error.code not in {0, 429} and not 500 <= error.code <= 599:
+                    raise SystemExit(f"Telegram startup check {method} failed (code {error.code}). Check your bot token and access settings; no updates consumed.") from None
+                attempts += 1
+                delay = max(error.retry_after, min(30, 2 ** min(attempts, 5)))
+                LOG.warning('Startup %s unavailable (code %s; %s); retrying in %ss. Ctrl+C stops the bot.',
+                            method, error.code, error.reason, delay)
+                time.sleep(delay)
+
     def run(self):
-        info = self.api.call("getWebhookInfo")
-        if info.get("url"):
-            raise SystemExit("This token has a webhook configured. Use a fresh bot or deliberately remove the existing webhook before polling.")
-        identity = self.api.call("getMe")
+        try:
+            info = self.startup_check("getWebhookInfo")
+            if info.get("url"):
+                raise SystemExit("This token has a webhook configured. Use a fresh bot or deliberately remove the existing webhook before polling.")
+            identity = self.startup_check("getMe")
+        except KeyboardInterrupt:
+            LOG.info("Stopped during startup")
+            return
         expected = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
         if expected and identity.get("username", "").lower() != expected.lower():
             raise SystemExit("Configured token belongs to a different bot. Check BOT_TOKEN and BOT_USERNAME; no updates consumed.")

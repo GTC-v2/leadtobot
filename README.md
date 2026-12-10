@@ -1,4 +1,4 @@
-# Leadgenerationalbot — Telegram Lead Desk 1.14.4
+# Leadgenerationalbot — Telegram Lead Desk 1.14.5
 
 Private lead queues for approved group members. This release adds password access,
 username labels, admin pause/resume and 16 caller / 16 delivery workers. Ten
@@ -236,3 +236,13 @@ This is a workaround for intermittent waiting-request timeouts, not proof of a
 Wi-Fi fault or a guarantee against network downtime. The first failed waiting
 request can still take about the HTTP timeout, and immediate requests can also
 fail. The existing health check now displays an active receive fallback deadline.
+
+### Startup connection retries
+
+Version 1.14.5 retries temporary failures in getWebhookInfo and getMe before
+starting workers. Delay increases from 2 to 30 seconds; a longer Telegram
+retry_after takes precedence. Logs include the safe error type so timeouts, DNS
+and certificate errors can be distinguished. Ctrl+C stops startup cleanly.
+Invalid credentials, an existing webhook or a mismatched bot username still
+stop startup rather than bypassing checks. No TLS verification is disabled.
+Connection retries cannot repair an internet outage or a local certificate fault.

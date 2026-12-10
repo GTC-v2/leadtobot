@@ -1,11 +1,15 @@
-# Version 1.14.4 validation
+# Version 1.14.5 validation
 
-Result: **222 tests passed** on 10 December 2026 in the local Linux test
+Result: **228 tests passed** on 10 December 2026 in the local Linux test
 environment. Python compilation and `git diff --check` also passed.
 
 Run `python -m unittest discover -s tests -v` from the repository root.
 
 Coverage includes:
+
+- Startup retries for transport/server failures, bounded backoff and Telegram
+  retry_after; invalid tokens, webhooks and wrong bot identity still stop startup;
+  Ctrl+C during startup exits cleanly before any worker starts.
 
 - Waiting-request timeout fallback with the same update offset, persistence across
   restart, expiry back to waiting mode, no offset advance after failed requests,
