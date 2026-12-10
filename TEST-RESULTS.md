@@ -40,3 +40,10 @@ All tests use temporary databases and synthetic records.
 These are automated local checks, not a live Telegram load test. Network issues,
 Telegram rate limits and host sleep still affect responsiveness. The Windows
 installation and iPhone contact dialing must be checked after configuration.
+
+## Concurrency and recovery stress run
+
+On 10 December 2026, the 208 tests passed again. Separate synthetic load and
+fault runs covered 10, 25 and 50 callers, slower API responses, rate limits,
+large notification history and abrupt process termination. See
+[STRESS-RESULTS.md](STRESS-RESULTS.md) for timings, backlog and test limits.
