@@ -1,4 +1,4 @@
-# Leadgenerationalbot — Telegram Lead Desk 1.14.3
+# Leadgenerationalbot — Telegram Lead Desk 1.14.4
 
 Private lead queues for approved group members. This release adds password access,
 username labels, admin pause/resume and 16 caller / 16 delivery workers. Ten
@@ -220,3 +220,19 @@ first_name/last_name fields. `Name`/`Full Name` and `Phone Number`/`phone_number
 are accepted header aliases. Full names are preserved without guessing how to
 split surnames. Upload with caption `Canada` to name that list, then choose its
 ID with `/lists` and `/use ID` as admin. Uploading alone does not activate a list.
+
+### Automatic receive fallback
+
+Version 1.14.4 normally uses Telegram waiting requests (`timeout=2`). If one
+returns a transport TimeoutError, it retries with `timeout=0` at the same saved
+offset. For five minutes it uses immediate requests with a one-second pause
+after each successful batch, then retries normal waiting mode. This temporary
+mode survives restart. It does not drop pending updates or change lead ownership.
+A failed immediate request still uses the ordinary retry delay. Telegram
+`retry_after` is respected in full, including values greater than 30 seconds.
+Ctrl+C also shuts down cleanly during retry sleeps.
+
+This is a workaround for intermittent waiting-request timeouts, not proof of a
+Wi-Fi fault or a guarantee against network downtime. The first failed waiting
+request can still take about the HTTP timeout, and immediate requests can also
+fail. The existing health check now displays an active receive fallback deadline.

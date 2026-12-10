@@ -1,11 +1,15 @@
-# Version 1.14.3 validation
+# Version 1.14.4 validation
 
-Result: **214 tests passed** on 10 December 2026 in the local Linux test
+Result: **222 tests passed** on 10 December 2026 in the local Linux test
 environment. Python compilation and `git diff --check` also passed.
 
 Run `python -m unittest discover -s tests -v` from the repository root.
 
 Coverage includes:
+
+- Waiting-request timeout fallback with the same update offset, persistence across
+  restart, expiry back to waiting mode, no offset advance after failed requests,
+  empty/full-batch pacing, full server retry_after and clean Ctrl+C during sleeps.
 
 - Ten callers finishing old-list leads concurrently and receiving unique new-list
   leads; running timer, transfer and notes preserved; inactive callback reminders

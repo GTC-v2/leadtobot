@@ -19,7 +19,7 @@ from lead_lists import AutoRebalance
 from store import Store, RuleError, HOME, keyboard, team, agent_label, parse_csv
 
 LOG = logging.getLogger("leadbot")
-BOT_VERSION = "Telegram Lead Desk 1.14.3-list-switch"
+BOT_VERSION = "Telegram Lead Desk 1.14.4-adaptive-receive"
 SHIFT_HEADING = "🎯 Shift started — time to run it up!"
 
 
@@ -981,6 +981,28 @@ class Bot:
                 thread.join()
 
     def poll_updates(self):
+        # Ctrl+C must also work while sleeping inside an error handler.
+        try:
+            self._poll_updates()
+        except KeyboardInterrupt:
+            LOG.info("Stopped")
+
+    def receive_batch(self, offset):
+        """Fall back after a long-poll timeout without skipping any update IDs."""
+        with self.s.read() as db:
+            immediate = float(self.s.setting(db, 'receive_short_until', '0')) > time.time()
+        payload = dict(offset=offset, limit=50, allowed_updates=["message", "callback_query"])
+        try:
+            return self.api.call('getUpdates', timeout=0 if immediate else 2, **payload), immediate
+        except ApiError as error:
+            if immediate or error.code != 0 or error.reason != 'getUpdates/TimeoutError':
+                raise
+            with self.s.tx() as db:
+                self.s.put(db, 'receive_short_until', time.time() + 300)
+            LOG.warning('Receive wait timed out; using paced immediate checks for five minutes, then retrying waiting mode')
+            return self.api.call('getUpdates', timeout=0, **payload), True
+
+    def _poll_updates(self):
         while True:
             try:
                 with self.s.tx() as db:
@@ -988,15 +1010,16 @@ class Bot:
                     self.s.due_callbacks(db, eligible_users=eligible)
                     offset = int(self.s.setting(db, "receive_offset", self.s.setting(db, "offset", "0")))
                 self.delivery_wakeup.set()
-                updates = self.api.call("getUpdates", offset=offset, timeout=2, limit=50,
-                                        allowed_updates=["message", "callback_query"])
+                updates, immediate = self.receive_batch(offset)
                 self.receive_updates(updates)
+                if immediate:
+                    time.sleep(1)  # Bound request rate even when batches are full.
             except ApiError as e:
                 if e.code == 409:
                     LOG.error('Polling conflict: another process or webhook is using this bot token. Stop the duplicate instance. Saved lead progress is retained.')
                     return
                 LOG.warning("Telegram unavailable (code %s; %s); retrying", e.code, e.reason)
-                time.sleep(min(30, max(3, e.retry_after)))
+                time.sleep(max(3, e.retry_after))
             except sqlite3.Error:
                 LOG.error("Database error; update retained for retry. Check disk space and file permissions.")
                 time.sleep(5)

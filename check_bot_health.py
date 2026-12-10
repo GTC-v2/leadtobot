@@ -40,7 +40,7 @@ def main():
             row=db.execute("SELECT value FROM settings WHERE key='group'").fetchone()
             group=row[0] if row else None
             print('Main group configured:',bool(group),flush=True)
-            for key,label in [('telegram_contact_pause_until','Contact cooldown UTC'),('telegram_send_pause_until','All-delivery cooldown UTC')]:
+            for key,label in [('telegram_contact_pause_until','Contact cooldown UTC'),('telegram_send_pause_until','All-delivery cooldown UTC'),('receive_short_until','Immediate receive fallback until UTC')]:
                 pause=db.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
                 until=float(pause[0]) if pause else 0
                 print(label,datetime.fromtimestamp(until,timezone.utc).isoformat() if until>time.time() else 'none',flush=True)
